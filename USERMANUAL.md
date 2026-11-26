@@ -519,6 +519,23 @@ It will create bigger and harder-to-compare parameter files but is more suitable
     - if some parameters fail to upload correctly it asks the user if he wants to retry
 - **The software will then advance to the next parameter file.**
 
+#### 7b. Export the FC parameters that differ from the configuration files (optional, keyboard shortcut)
+
+Press **Ctrl-E** in the parameter editor window to export the flight controller parameters that are missing
+or have a different value in the intermediate parameter files, from the first configuration step up to the current one.
+Default values and read-only parameters are ignored.
+The result is written into the vehicle directory as
+`fc_params_missing_or_different_in_the_amc_param_files_<first step>_to_<current step>.param`
+and the file name is shown in a message box.
+
+- This is a keyboard-only shortcut, there is no button or menu for it. It is an intentional, documented exception to the
+  "no hidden menus" rule, intended for advanced users that want to find out what changed on the flight controller outside of AMC.
+- It only works if the flight controller parameters are available, so AMC must be connected to a flight controller.
+  Otherwise a warning is displayed and nothing is exported.
+- Pending edits in the current step are saved to the intermediate parameter file before the comparison.
+- The same export for the current step and for the whole project can be done automatically on every upload with the
+  `--export-fc-params-missing-or-different` command line option.
+
 #### 8. Skipping to the Next Parameter File (optional)
 
 - If you want to skip the current parameter file without uploading any changes, click the `Skip parameter file` button.
