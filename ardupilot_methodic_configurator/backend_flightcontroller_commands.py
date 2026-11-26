@@ -101,6 +101,7 @@ class FlightControllerCommands:  # pylint: disable=too-many-public-methods
     COMMAND_ACK_TIMEOUT: ClassVar[float] = 5.0
     COMMAND_ACK_STATUS_TEXT_GRACE: ClassVar[float] = 0.5
     COMMAND_ACK_TIMEOUT_BATTERY: ClassVar[float] = 0.8
+    COMMAND_ACK_TIMEOUT_MESSAGE_INTERVAL: ClassVar[float] = 0.8
     MOTOR_TEST_COMMAND_DELAY: ClassVar[float] = 0.01
     BATTERY_STATUS_TIMEOUT: ClassVar[float] = 1.5
     BATTERY_STATUS_CACHE_TIME: ClassVar[float] = 3.0
@@ -1092,8 +1093,63 @@ class FlightControllerCommands:  # pylint: disable=too-many-public-methods
 
     def request_rc_receiver_messages(self, interval_microseconds: int = 200_000) -> tuple[bool, str]:
         """Request channel and receiver status streams; zero restores firmware defaults."""
+        return self._request_message_intervals(
+            (mavlink.MAVLINK_MSG_ID_RC_CHANNELS, mavlink.MAVLINK_MSG_ID_SYS_STATUS), interval_microseconds
+        )
+
+    def get_message_interval(self, message_id: int) -> int | None:
+        """Query the current interval, retaining the response even if it precedes the ACK."""
+        master = self.master
+        if master is None:
+            return None
+        try:
+            # Discard stale responses before the request.
+            while master.recv_match(type="MESSAGE_INTERVAL", blocking=False) is not None:
+                pass
+            self._write_command_long(
+                master,
+                mavlink.MAV_CMD_REQUEST_MESSAGE,
+                (float(mavlink.MAVLINK_MSG_ID_MESSAGE_INTERVAL), float(message_id), 0, 0, 0, 0, 0),
+                verify_serial_write=False,
+            )
+            deadline = time_time() + self.COMMAND_ACK_TIMEOUT_MESSAGE_INTERVAL
+            while time_time() < deadline:
+                msg = master.recv_match(type=["MESSAGE_INTERVAL", "COMMAND_ACK"], blocking=False)
+                if msg is None:
+                    time_sleep(0.01)
+                    continue
+                if getattr(msg, "get_type", lambda: "")() == "MESSAGE_INTERVAL":
+                    interval = getattr(msg, "interval_us", 0)
+                    if getattr(msg, "message_id", None) == message_id and isinstance(interval, int) and interval != 0:
+                        return interval
+                elif getattr(msg, "command", None) == mavlink.MAV_CMD_REQUEST_MESSAGE and getattr(msg, "result", None) not in (
+                    mavlink.MAV_RESULT_ACCEPTED,
+                    mavlink.MAV_RESULT_IN_PROGRESS,
+                ):
+                    return None
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            logging_debug("Could not query message interval: %s", error)
+        return None
+
+    def set_message_interval(self, message_id: int, interval_microseconds: int) -> tuple[bool, str]:
+        """Set one message interval and report its acknowledgment."""
+        return self.send_command_and_wait_ack(
+            mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+            param1=float(message_id),
+            param2=float(interval_microseconds),
+            timeout=self.COMMAND_ACK_TIMEOUT_MESSAGE_INTERVAL,
+        )
+
+    def request_compass_calibration_messages(self, interval_microseconds: int = 200_000) -> tuple[bool, str]:
+        """Request MAG_CAL_PROGRESS and MAG_CAL_REPORT streams; zero restores firmware defaults."""
+        return self._request_message_intervals(
+            (mavlink.MAVLINK_MSG_ID_MAG_CAL_PROGRESS, mavlink.MAVLINK_MSG_ID_MAG_CAL_REPORT), interval_microseconds
+        )
+
+    def _request_message_intervals(self, message_ids: tuple[int, ...], interval_microseconds: int) -> tuple[bool, str]:
+        """Request each stream, collecting errors while attempting all messages."""
         errors = []
-        for message_id in (mavlink.MAVLINK_MSG_ID_RC_CHANNELS, mavlink.MAVLINK_MSG_ID_SYS_STATUS):
+        for message_id in message_ids:
             success, error = self.send_command_and_wait_ack(
                 mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
                 param1=float(message_id),

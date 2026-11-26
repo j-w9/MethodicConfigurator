@@ -2200,6 +2200,61 @@ class TestReceiverTelemetryRequests:
         assert error
 
 
+class TestCompassCalibrationTelemetryRequests:
+    """MAG_CAL_* messages are only sent when their stream interval is enabled."""
+
+    def test_progress_and_report_intervals_are_requested(self) -> None:
+        """
+        Request both calibration streams through actual command handling.
+
+        GIVEN a controller acknowledging message interval commands,
+        WHEN compass calibration telemetry is requested,
+        THEN MAG_CAL_PROGRESS and MAG_CAL_REPORT receive the interval.
+        """
+        master = MagicMock(target_system=1, target_component=0)
+        master.recv_match.return_value = mavlink2.MAVLink_command_ack_message(
+            mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, mavutil.mavlink.MAV_RESULT_ACCEPTED
+        )
+        commands = FlightControllerCommands(params_manager=Mock(), connection_manager=Mock(master=master))
+        assert commands.request_compass_calibration_messages(200_000) == (True, "")
+        assert [call.args for call in master.mav.command_long_send.call_args_list] == [
+            (1, 0, mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0, message_id, 200_000, 0, 0, 0, 0, 0)
+            for message_id in (mavutil.mavlink.MAVLINK_MSG_ID_MAG_CAL_PROGRESS, mavutil.mavlink.MAVLINK_MSG_ID_MAG_CAL_REPORT)
+        ]
+
+    def test_interval_query_accepts_response_before_ack(self) -> None:
+        """The interval response may arrive before the command acknowledgment."""
+        message_id = mavutil.mavlink.MAVLINK_MSG_ID_MAG_CAL_PROGRESS
+        master = MagicMock(target_system=1, target_component=1)
+        master.recv_match.side_effect = [None, mavlink2.MAVLink_message_interval_message(message_id, 500_000)]
+        commands = FlightControllerCommands(params_manager=Mock(), connection_manager=Mock(master=master))
+        assert commands.get_message_interval(message_id) == 500_000
+        assert master.mav.command_long_send.call_args.args[2:6] == (
+            mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
+            0,
+            mavutil.mavlink.MAVLINK_MSG_ID_MESSAGE_INTERVAL,
+            message_id,
+        )
+
+    def test_both_compass_stream_errors_are_reported(self) -> None:
+        """A rejected progress request must not prevent requesting the report stream."""
+        master = MagicMock(target_system=1, target_component=0)
+        master.recv_match.side_effect = [
+            mavlink2.MAVLink_command_ack_message(mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, result)
+            for result in (mavutil.mavlink.MAV_RESULT_DENIED, mavutil.mavlink.MAV_RESULT_UNSUPPORTED)
+        ]
+        commands = FlightControllerCommands(params_manager=Mock(), connection_manager=Mock(master=master))
+
+        success, error = commands.request_compass_calibration_messages(0)
+
+        assert not success
+        assert error == "Command denied; Command unsupported"
+        assert [call.args[4:6] for call in master.mav.command_long_send.call_args_list] == [
+            (mavutil.mavlink.MAVLINK_MSG_ID_MAG_CAL_PROGRESS, 0),
+            (mavutil.mavlink.MAVLINK_MSG_ID_MAG_CAL_REPORT, 0),
+        ]
+
+
 class TestMultipleBatteryTelemetry:
     """Keep each battery's readings independent through actual MAVLink message handling."""
 
