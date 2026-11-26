@@ -2738,6 +2738,123 @@ class TestHandlerEdgeCases:
         param.set_change_reason.assert_called_once_with("Updated")
 
 
+class TestCopyFcValueShortcut:
+    """Ctrl-R in a new value field copies the flight controller value into it."""
+
+    @staticmethod
+    def _apply_new_value_to_param(param: ArduPilotParameter) -> Callable[..., bool]:
+        def _fake_update(_param: ArduPilotParameter, new_value: str, include_range_check: bool = True) -> bool:  # noqa: ARG001 # pylint: disable=unused-argument
+            param._new_value = float(new_value)  # pylint: disable=protected-access
+            return True
+
+        return _fake_update
+
+    @staticmethod
+    def _show_and_focus(entry: tk.Widget) -> None:
+        # Key events are only delivered to a mapped and focused widget
+        entry.pack()
+        entry.update()
+        entry.focus_force()
+        entry.update()
+
+    def test_user_can_copy_fc_value_into_new_value_with_ctrl_r(self, parameter_editor_table: ParameterEditorTable) -> None:
+        """
+        User can revert a parameter to the value currently on the flight controller.
+
+        GIVEN: A parameter with a pending new value and a different flight controller value
+        WHEN: User presses Ctrl-R in its new value field
+        THEN: The flight controller value is applied as the new value and shown in the field
+        """
+        param = create_mock_data_model_ardupilot_parameter(name="COPY_FC", value=2.0, fc_value=5.0)
+        entry = parameter_editor_table._create_new_value_entry(param, None, ttk.Label(parameter_editor_table.view_port))
+        self._show_and_focus(entry)
+
+        with patch.object(
+            parameter_editor_table,
+            "_handle_parameter_value_update",
+            side_effect=self._apply_new_value_to_param(param),
+        ) as handle_mock:
+            entry.event_generate("<Control-r>")
+            entry.update()
+
+        handle_mock.assert_called_once_with(param, "5", include_range_check=True)
+        assert entry.get() == "5"
+
+    def test_user_can_copy_fc_value_into_multiple_choice_new_value_with_ctrl_r(
+        self, parameter_editor_table: ParameterEditorTable
+    ) -> None:
+        """
+        User can revert a multiple choice parameter to the flight controller choice.
+
+        GIVEN: A multiple choice parameter whose flight controller value is a different choice
+        WHEN: User presses Ctrl-R in its new value combobox
+        THEN: The combobox selects the flight controller choice
+        """
+        param = create_mock_data_model_ardupilot_parameter(name="CHOICE_FC", value=0.0, fc_value=1.0, is_multiple_choice=True)
+        entry = parameter_editor_table._create_new_value_entry(param, None, ttk.Label(parameter_editor_table.view_port))
+        self._show_and_focus(entry)
+
+        with patch.object(
+            parameter_editor_table,
+            "_handle_parameter_value_update",
+            side_effect=self._apply_new_value_to_param(param),
+        ):
+            entry.event_generate("<Control-r>")
+            entry.update()
+
+        assert isinstance(entry, PairTupleCombobox)
+        assert entry.get_selected_key() == "1"
+
+    def test_ctrl_r_does_nothing_when_flight_controller_value_is_unknown(
+        self, parameter_editor_table: ParameterEditorTable
+    ) -> None:
+        """
+        Ctrl-R leaves the new value untouched when the flight controller value is unknown.
+
+        GIVEN: A parameter that has not been read from the flight controller
+        WHEN: User presses Ctrl-R in its new value field
+        THEN: No update is attempted and the displayed value is unchanged
+        """
+        param = create_mock_data_model_ardupilot_parameter(name="NO_FC", value=2.0, fc_value=None)
+        entry = parameter_editor_table._create_new_value_entry(param, None, ttk.Label(parameter_editor_table.view_port))
+        entry.focus_force()
+        entry.update()
+
+        with patch.object(parameter_editor_table, "_handle_parameter_value_update") as handle_mock:
+            entry.event_generate("<Control-r>")
+            entry.update()
+
+        handle_mock.assert_not_called()
+        assert entry.get() == "2"
+
+    def test_focus_out_after_ctrl_r_does_not_apply_the_flight_controller_value_twice(
+        self, parameter_editor_table: ParameterEditorTable
+    ) -> None:
+        """
+        Leaving the field after Ctrl-R must not confirm the same value again.
+
+        GIVEN: A parameter whose flight controller value was copied into its new value field with Ctrl-R
+        WHEN: The field loses focus
+        THEN: The value is applied only once, so an out-of-range value is not confirmed twice
+        """
+        param = create_mock_data_model_ardupilot_parameter(name="COPY_FC", value=2.0, fc_value=5.0)
+        entry = parameter_editor_table._create_new_value_entry(param, None, ttk.Label(parameter_editor_table.view_port))
+        self._show_and_focus(entry)
+
+        with patch.object(
+            parameter_editor_table,
+            "_handle_parameter_value_update",
+            side_effect=self._apply_new_value_to_param(param),
+        ) as handle_mock:
+            entry.event_generate("<Control-r>")
+            entry.update()
+            entry.event_generate("<FocusOut>")
+            entry.update()
+
+        handle_mock.assert_called_once_with(param, "5", include_range_check=True)
+        assert entry.get() == "5"
+
+
 class TestChangeReasonPaste:
     """Exercise multiline paste through the native Tk entry bindings."""
 
